@@ -160,7 +160,7 @@ class TestBaseTransport:
         request_info: RequestInfo,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Root session emits X-Dynamo-Session-ID but no parent header."""
+        """Root session emits session and lifecycle headers but no parent."""
         monkeypatch.setattr(
             Environment.HTTP, "X_DYNAMO_SESSION_ID_FROM_CORRELATION_ID", True
         )
@@ -168,7 +168,43 @@ class TestBaseTransport:
         headers = transport.build_headers(request_info)
 
         assert headers["X-Dynamo-Session-ID"] == "test-correlation-id"
+        assert headers["X-Dynamo-Session-Final"] == "true"
         assert "X-Dynamo-Parent-Session-ID" not in headers
+
+    def test_build_headers_dynamo_session_header_marks_continuing_turn(
+        self,
+        transport: FakeTransport,
+        request_info: RequestInfo,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A non-final turn explicitly reports that its session continues."""
+        monkeypatch.setattr(
+            Environment.HTTP, "X_DYNAMO_SESSION_ID_FROM_CORRELATION_ID", True
+        )
+        request_info.is_final_turn = False
+
+        headers = transport.build_headers(request_info)
+
+        assert headers["X-Dynamo-Session-Final"] == "false"
+
+    def test_build_headers_dynamo_session_header_marks_spawn_and_compaction(
+        self,
+        transport: FakeTransport,
+        request_info: RequestInfo,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """DAG branches and inferred context resets emit lifecycle markers."""
+        monkeypatch.setattr(
+            Environment.HTTP, "X_DYNAMO_SESSION_ID_FROM_CORRELATION_ID", True
+        )
+        request_info.turns = [
+            Turn(branch_ids=["branch-1"], reset_context=True),
+        ]
+
+        headers = transport.build_headers(request_info)
+
+        assert headers["X-Dynamo-Subagent-Spawn"] == "true"
+        assert headers["X-Dynamo-Compaction"] == "inferred"
 
     def test_build_headers_dynamo_session_header_root_strips_parent_from_every_layer(
         self,
@@ -187,18 +223,27 @@ class TestBaseTransport:
                 return {
                     "X-Dynamo-Session-ID": "transport-session",
                     "X-Dynamo-Parent-Session-ID": "transport-parent",
+                    "X-Dynamo-Session-Final": "false",
+                    "X-Dynamo-Subagent-Spawn": "true",
+                    "X-Dynamo-Compaction": "inferred",
                 }
 
         transport = ConflictingTransport(model_endpoint=request_info.model_endpoint)
         request_info.endpoint_headers = {
             "x-dynamo-session-id": "endpoint-session",
             "x-dynamo-parent-session-id": "endpoint-parent",
+            "x-dynamo-session-final": "false",
+            "x-dynamo-subagent-spawn": "true",
+            "x-dynamo-compaction": "inferred",
         }
         request_info.turns = [
             Turn(
                 extra_headers={
                     "X-Dynamo-Session-Id": "turn-session",
                     "X-Dynamo-Parent-Session-Id": "turn-parent",
+                    "X-Dynamo-Session-Final": "false",
+                    "X-Dynamo-Subagent-Spawn": "true",
+                    "X-Dynamo-Compaction": "inferred",
                 }
             )
         ]
@@ -206,8 +251,12 @@ class TestBaseTransport:
         headers = transport.build_headers(request_info)
 
         assert headers["X-Dynamo-Session-ID"] == "test-correlation-id"
+        assert headers["X-Dynamo-Session-Final"] == "true"
         assert not any(k.lower() == "x-dynamo-parent-session-id" for k in headers)
+        assert "X-Dynamo-Subagent-Spawn" not in headers
+        assert "X-Dynamo-Compaction" not in headers
         assert sum(k.lower() == "x-dynamo-session-id" for k in headers) == 1
+        assert sum(k.lower() == "x-dynamo-session-final" for k in headers) == 1
 
     def test_build_headers_dynamo_session_header_child_wins_over_every_layer(
         self,
@@ -226,6 +275,7 @@ class TestBaseTransport:
                 return {
                     "X-Dynamo-Session-ID": "transport-session",
                     "X-Dynamo-Parent-Session-ID": "transport-parent",
+                    "X-Dynamo-Session-Final": "false",
                 }
 
         transport = ConflictingTransport(model_endpoint=request_info.model_endpoint)
@@ -233,12 +283,14 @@ class TestBaseTransport:
         request_info.endpoint_headers = {
             "x-dynamo-session-id": "endpoint-session",
             "x-dynamo-parent-session-id": "endpoint-parent",
+            "x-dynamo-session-final": "false",
         }
         request_info.turns = [
             Turn(
                 extra_headers={
                     "X-Dynamo-Session-Id": "turn-session",
                     "X-Dynamo-Parent-Session-Id": "turn-parent",
+                    "X-Dynamo-Session-Final": "false",
                 }
             )
         ]
@@ -247,8 +299,10 @@ class TestBaseTransport:
 
         assert headers["X-Dynamo-Session-ID"] == "test-correlation-id"
         assert headers["X-Dynamo-Parent-Session-ID"] == "parent-correlation-id"
+        assert headers["X-Dynamo-Session-Final"] == "true"
         assert sum(k.lower() == "x-dynamo-session-id" for k in headers) == 1
         assert sum(k.lower() == "x-dynamo-parent-session-id" for k in headers) == 1
+        assert sum(k.lower() == "x-dynamo-session-final" for k in headers) == 1
 
     def test_build_headers_dynamo_session_header_child_adds_parent(
         self,
@@ -279,6 +333,7 @@ class TestBaseTransport:
 
         assert "X-Dynamo-Session-ID" not in headers
         assert "X-Dynamo-Parent-Session-ID" not in headers
+        assert "X-Dynamo-Session-Final" not in headers
 
     def test_build_headers_dynamo_session_header_not_overwritten_by_extra_headers(
         self,

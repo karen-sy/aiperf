@@ -45,6 +45,38 @@ def _remove_headers_case_insensitive(
         del headers[key]
 
 
+def _apply_dynamo_session_headers(
+    headers: dict[str, str], request_info: RequestInfo
+) -> None:
+    """Apply authoritative Dynamo session and lifecycle headers when enabled."""
+    if not (
+        request_info.x_correlation_id
+        and Environment.HTTP.X_DYNAMO_SESSION_ID_FROM_CORRELATION_ID
+    ):
+        return
+
+    _remove_headers_case_insensitive(
+        headers,
+        (
+            "X-Dynamo-Session-ID",
+            "X-Dynamo-Parent-Session-ID",
+            "X-Dynamo-Session-Final",
+            "X-Dynamo-Subagent-Spawn",
+            "X-Dynamo-Compaction",
+        ),
+    )
+    headers["X-Dynamo-Session-ID"] = request_info.x_correlation_id
+    if request_info.parent_correlation_id:
+        headers["X-Dynamo-Parent-Session-ID"] = request_info.parent_correlation_id
+    headers["X-Dynamo-Session-Final"] = str(request_info.is_final_turn).lower()
+
+    current_turn = request_info.turns[-1] if request_info.turns else None
+    if current_turn and current_turn.branch_ids:
+        headers["X-Dynamo-Subagent-Spawn"] = "true"
+    if current_turn and current_turn.reset_context:
+        headers["X-Dynamo-Compaction"] = "inferred"
+
+
 @runtime_checkable
 class TransportProtocol(AIPerfLifecycleProtocol, Protocol):
     """Protocol for a transport that sends requests to an inference server."""
@@ -160,18 +192,7 @@ class BaseTransport(AIPerfLifecycleMixin, ABC):
         # and cannot be overwritten by endpoint, extra, or transport headers.
         # Strip any caller-supplied variants case-insensitively first, since HTTP
         # header names are case-insensitive and these are merged into a plain dict.
-        if (
-            request_info.x_correlation_id
-            and Environment.HTTP.X_DYNAMO_SESSION_ID_FROM_CORRELATION_ID
-        ):
-            _remove_headers_case_insensitive(
-                headers, ("X-Dynamo-Session-ID", "X-Dynamo-Parent-Session-ID")
-            )
-            headers["X-Dynamo-Session-ID"] = request_info.x_correlation_id
-            if request_info.parent_correlation_id:
-                headers["X-Dynamo-Parent-Session-ID"] = (
-                    request_info.parent_correlation_id
-                )
+        _apply_dynamo_session_headers(headers, request_info)
 
         return headers
 

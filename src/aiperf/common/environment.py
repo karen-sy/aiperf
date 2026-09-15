@@ -956,8 +956,11 @@ class _HTTPSettings(BaseSettings):
     X_DYNAMO_SESSION_ID_FROM_CORRELATION_ID: bool = Field(
         default=False,
         description="Also send X-Dynamo-Session-ID with the stable X-Correlation-ID value, "
-        "plus X-Dynamo-Parent-Session-ID on subagent children. This transport setting "
-        "is the supported affinity path for a Dynamo frontend running "
+        "X-Dynamo-Parent-Session-ID on subagent children, and X-Dynamo-Session-Final "
+        "on every request. Turns that launch child branches also send "
+        "X-Dynamo-Subagent-Spawn; trace-derived context resets send "
+        "X-Dynamo-Compaction. This transport setting is the supported affinity path "
+        "for a Dynamo frontend running "
         "--router-session-affinity-ttl-secs, pinning every turn of a session to the "
         "replica holding its KV prefix.",
     )
