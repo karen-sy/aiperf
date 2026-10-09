@@ -1872,12 +1872,16 @@ class WekaTraceLoader(HashIdsPromptSynthesisMixin, BaseFileLoader):
             # that share the same PromptGenerator.
             self.prompt_generator._cache.clear()
 
-        if Environment.HTTP.X_DYNAMO_SESSION_ID_FROM_CORRELATION_ID:
+        if (
+            Environment.HTTP.X_DYNAMO_SESSION_ID_FROM_CORRELATION_ID
+            and Environment.HTTP.DYNAMO_ORACLE_RETENTION_ANNOTATIONS
+        ):
             _annotate_dynamo_oracle_retention_ttls(
                 conversations,
                 _source_think_times(data),
                 Environment.HTTP.DYNAMO_INFERRED_TOOL_CALL_MIN_THINK_TIME_SECONDS,
             )
+        if Environment.HTTP.X_DYNAMO_SESSION_ID_FROM_CORRELATION_ID:
             _annotate_dynamo_retention_oracle_schedule(conversations)
         _install_replay_dependencies(conversations)
 

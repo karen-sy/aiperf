@@ -970,7 +970,13 @@ class _HTTPSettings(BaseSettings):
         description="When set for a WEKA replay, mark a request as having an "
         "inferred tool call when the following same-session request records at "
         "least this much think time. The marker is emitted only when Dynamo "
-        "session headers are enabled.",
+        "session headers and Dynamo oracle retention annotations are enabled.",
+    )
+    DYNAMO_ORACLE_RETENTION_ANNOTATIONS: bool = Field(
+        default=False,
+        description="For WEKA replay only, attach future-derived retention TTLs "
+        "and inferred-tool-call markers to nonterminal Dynamo session turns. "
+        "Keep disabled for causal online-policy measurements.",
     )
     METRICS_SCRAPE_READ_TIMEOUT: float = Field(
         ge=1.0,
