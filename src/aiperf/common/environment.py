@@ -964,6 +964,14 @@ class _HTTPSettings(BaseSettings):
         "--router-session-affinity-ttl-secs, pinning every turn of a session to the "
         "replica holding its KV prefix.",
     )
+    DYNAMO_INFERRED_TOOL_CALL_MIN_THINK_TIME_SECONDS: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="When set for a WEKA replay, mark a request as having an "
+        "inferred tool call when the following same-session request records at "
+        "least this much think time. The marker is emitted only when Dynamo "
+        "session headers are enabled.",
+    )
     METRICS_SCRAPE_READ_TIMEOUT: float = Field(
         ge=1.0,
         le=3600.0,

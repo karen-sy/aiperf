@@ -274,6 +274,63 @@ def test_subagent_produces_child_conversation_and_branch_plus_prereq(monkeypatch
     assert child.turns[0].model == "claude-haiku-4-5-20251001"
 
 
+def test_subagent_spawn_carries_recorded_parent_pause_as_retention_ttl(monkeypatch):
+    from aiperf.common.environment import Environment
+
+    monkeypatch.setattr(
+        Environment.HTTP, "X_DYNAMO_SESSION_ID_FROM_CORRELATION_ID", True
+    )
+    monkeypatch.setattr(
+        Environment.HTTP,
+        "DYNAMO_INFERRED_TOOL_CALL_MIN_THINK_TIME_SECONDS",
+        1.0,
+    )
+    loader = WekaTraceLoader(
+        filename=str(FIXTURES / "one_subagent.json"), run=_mk_user_config()
+    )
+    _stub_prompt_generator_for_reconstructor(loader)
+    loader._tokenizer_name = "test-tok"
+    loader._trust_remote_code = False
+    loader._tokenizer_revision = None
+    loader._block_size = 64
+
+    conversations = loader.convert_to_conversations(loader.load_dataset())
+    parent = next(c for c in conversations if c.session_id == "trace_sa")
+
+    assert parent.turns[0].extra_headers == {"X-Dynamo-Retention-TTL-Ms": "5000"}
+    assert parent.turns[1].extra_headers is None
+
+
+def test_continuation_carries_recorded_pause_as_retention_ttl(monkeypatch):
+    from aiperf.common.environment import Environment
+
+    monkeypatch.setattr(
+        Environment.HTTP, "X_DYNAMO_SESSION_ID_FROM_CORRELATION_ID", True
+    )
+    monkeypatch.setattr(
+        Environment.HTTP,
+        "DYNAMO_INFERRED_TOOL_CALL_MIN_THINK_TIME_SECONDS",
+        1.0,
+    )
+    loader = WekaTraceLoader(
+        filename=str(FIXTURES / "simple.json"), run=_mk_user_config()
+    )
+    _stub_prompt_generator_for_reconstructor(loader)
+    loader._tokenizer_name = "test-tok"
+    loader._trust_remote_code = False
+    loader._tokenizer_revision = None
+    loader._block_size = 64
+
+    conversations = loader.convert_to_conversations(loader.load_dataset())
+    conversation = next(c for c in conversations if c.session_id == "trace_simple")
+
+    assert conversation.turns[0].extra_headers == {
+        "X-Dynamo-Retention-TTL-Ms": "4000",
+        "X-Dynamo-Inferred-Tool-Call": "true",
+    }
+    assert conversation.turns[1].extra_headers is None
+
+
 def test_terminal_subagent_becomes_background_branch_no_prereq(monkeypatch):
     from aiperf.common.enums import ConversationBranchMode
 

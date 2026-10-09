@@ -12,6 +12,7 @@ linked via SPAWN + SPAWN_JOIN prerequisites.
 from __future__ import annotations
 
 import math
+import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,6 +45,13 @@ _logger = AIPerfLogger(__name__)
 
 _NormalRequestT = WekaNormalRequest | WekaStreamingRequest
 _JOIN_EPSILON_SECONDS = 1e-6
+_DYNAMO_RETENTION_TTL_MS_HEADER = "X-Dynamo-Retention-TTL-Ms"
+_DYNAMO_INFERRED_TOOL_CALL_HEADER = "X-Dynamo-Inferred-Tool-Call"
+_DYNAMO_RETENTION_BLOCK_START_HEADER = "X-Dynamo-Retention-Block-Start"
+_DYNAMO_RETENTION_BLOCK_COUNT_HEADER = "X-Dynamo-Retention-Block-Count"
+_DYNAMO_RETENTION_ORACLE_SCHEDULE_ENV = "AIPERF_DYNAMO_RETENTION_ORACLE_SCHEDULE"
+
+_SourceRequestKey = tuple[str, str, int, int | None]
 
 
 def _replay_scope_for_session(session_id: str, parent_trace_id: str) -> str:
@@ -94,6 +102,114 @@ def _install_replay_dependencies(conversations: list[Conversation]) -> None:
                 )
                 for predecessor in predecessors
             ]
+
+
+def _annotate_dynamo_oracle_retention_ttls(
+    conversations: list[Conversation],
+    think_time_by_source: dict[_SourceRequestKey, float | None],
+    inferred_tool_call_threshold_seconds: float | None,
+) -> None:
+    """Attach the next recorded same-session pause to each nonterminal turn."""
+    for conversation in conversations:
+        for current_turn, next_turn in zip(
+            conversation.turns, conversation.turns[1:], strict=False
+        ):
+            pause_ms = next_turn.delay
+            if pause_ms is None or not math.isfinite(pause_ms) or pause_ms <= 0:
+                continue
+            headers = dict(current_turn.extra_headers or {})
+            headers[_DYNAMO_RETENTION_TTL_MS_HEADER] = str(math.ceil(pause_ms))
+            if (
+                next_turn.source_trace_id is None
+                or next_turn.source_kind is None
+                or next_turn.source_outer_idx is None
+            ):
+                current_turn.extra_headers = headers
+                continue
+            source_key = (
+                next_turn.source_trace_id,
+                next_turn.source_kind,
+                next_turn.source_outer_idx,
+                next_turn.source_inner_idx,
+            )
+            think_time = think_time_by_source.get(source_key)
+            if (
+                inferred_tool_call_threshold_seconds is not None
+                and think_time is not None
+                and think_time >= inferred_tool_call_threshold_seconds
+            ):
+                headers[_DYNAMO_INFERRED_TOOL_CALL_HEADER] = "true"
+            current_turn.extra_headers = headers
+
+
+def _annotate_dynamo_retention_oracle_schedule(
+    conversations: list[Conversation],
+) -> None:
+    schedule_path = os.environ.get(_DYNAMO_RETENTION_ORACLE_SCHEDULE_ENV)
+    if not schedule_path:
+        return
+    raw_entries = orjson.loads(Path(schedule_path).read_bytes())["entries"]
+    entries = {
+        (
+            entry["source_trace_id"],
+            entry["source_kind"],
+            int(entry["source_outer_idx"]),
+            entry.get("source_inner_idx"),
+        ): entry
+        for entry in raw_entries
+    }
+    applied = 0
+    for conversation in conversations:
+        for turn in conversation.turns:
+            if (
+                turn.source_trace_id is None
+                or turn.source_kind is None
+                or turn.source_outer_idx is None
+            ):
+                continue
+            key = (
+                turn.source_trace_id,
+                turn.source_kind,
+                turn.source_outer_idx,
+                turn.source_inner_idx,
+            )
+            entry = entries.get(key)
+            if entry is None:
+                continue
+            headers = dict(turn.extra_headers or {})
+            headers[_DYNAMO_RETENTION_TTL_MS_HEADER] = str(entry["ttl_ms"])
+            headers[_DYNAMO_INFERRED_TOOL_CALL_HEADER] = "true"
+            headers[_DYNAMO_RETENTION_BLOCK_START_HEADER] = str(entry["block_start"])
+            headers[_DYNAMO_RETENTION_BLOCK_COUNT_HEADER] = str(entry["block_count"])
+            turn.extra_headers = headers
+            applied += 1
+    if applied != len(entries):
+        raise DatasetLoaderError(
+            f"Retention oracle schedule applied {applied} of {len(entries)} entries"
+        )
+
+
+def _source_think_times(
+    data: dict[str, list[WekaTrace]],
+) -> dict[_SourceRequestKey, float | None]:
+    result: dict[_SourceRequestKey, float | None] = {}
+    for traces in data.values():
+        for trace in traces:
+            for outer_index, request in enumerate(trace.requests):
+                if isinstance(request, WekaSubagentEntry):
+                    for inner_index, child_request in enumerate(request.requests):
+                        result[
+                            (
+                                trace.id,
+                                "weka_subagent",
+                                outer_index,
+                                inner_index,
+                            )
+                        ] = child_request.think_time
+                    continue
+                result[(trace.id, "weka_main", outer_index, None)] = request.think_time
+                result[(trace.id, "weka_flat", outer_index, None)] = request.think_time
+    return result
 
 
 def _subagent_request_absolute_t(
@@ -1756,6 +1872,13 @@ class WekaTraceLoader(HashIdsPromptSynthesisMixin, BaseFileLoader):
             # that share the same PromptGenerator.
             self.prompt_generator._cache.clear()
 
+        if Environment.HTTP.X_DYNAMO_SESSION_ID_FROM_CORRELATION_ID:
+            _annotate_dynamo_oracle_retention_ttls(
+                conversations,
+                _source_think_times(data),
+                Environment.HTTP.DYNAMO_INFERRED_TOOL_CALL_MIN_THINK_TIME_SECONDS,
+            )
+            _annotate_dynamo_retention_oracle_schedule(conversations)
         _install_replay_dependencies(conversations)
 
         from aiperf.common.models import DatasetMetadata
